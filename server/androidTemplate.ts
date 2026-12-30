@@ -40,9 +40,21 @@ ULC_ADS_CONFIG_URL=https://ulcbilisim.com.tr/ads/
 
 ## Birim Testleri
 \`\`\`bash
-./gradlew testFreeDebugUnitTest
+./gradlew testFreeDebugUnitTest testProDebugUnitTest
 \`\`\`
 \`BpmAnalyzerTest\` ve \`CrossfadePlannerTest\` otomatik BPM algılama ve Smart/Normal crossfade karar mantığını doğrular.
+
+## GitHub Actions Otomasyonu (Push ile Çalışır)
+Projede iki hazır workflow bulunur:
+- \`.github/workflows/android-ci.yml\`: \`main\`, \`master\` ve \`develop\` dallarına her \`push\` / \`pull_request\` işleminde çalışır; birim testlerini çalıştırır, \`free\` ve \`pro\` debug APK dosyalarını derleyip artifact olarak yükler.
+- \`.github/workflows/android-release.yml\`: \`v*\` etiketi (örn. \`v1.0.0\`) gönderildiğinde release APK/AAB derler ve GitHub Release oluşturur.
+
+GitHub deponuzda **Settings → Secrets and variables → Actions** altına şu gizli anahtarları ekleyebilirsiniz:
+- \`YOUTUBE_API_KEY\` (YouTube Data API v3 anahtarı)
+- \`ADMOB_APP_ID\` (boş bırakılırsa Google test ID kullanılır)
+- \`ULC_PORTAL_BASE_URL\` (varsayılan: \`https://ulcbilisim.com.tr/ulcplayer/\`)
+- \`ULC_ADS_CONFIG_URL\` (varsayılan: \`https://ulcbilisim.com.tr/ads/\`)
+- İsteğe bağlı imzalama: \`ANDROID_KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, \`KEY_PASSWORD\`
 `,
   },
   {
@@ -980,4 +992,168 @@ class BpmAnalyzerTest {
 }
 `,
   },
+  {
+    path: '.github/workflows/android-ci.yml',
+    language: 'yaml',
+    description: 'Push/PR sonrası otomatik test ve free/pro debug APK derleme workflow’u',
+    content: `name: Android CI (Free & Pro)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: \${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Birim Testleri ve Debug APK Derlemesi
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu İndir
+        uses: actions/checkout@v4
+
+      - name: JDK 17 Kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle Kur ve Önbellekle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Gizli Anahtarlarla local.properties Oluştur
+        env:
+          YOUTUBE_API_KEY: \${{ secrets.YOUTUBE_API_KEY }}
+          ADMOB_APP_ID: \${{ secrets.ADMOB_APP_ID }}
+          ULC_PORTAL_BASE_URL: \${{ secrets.ULC_PORTAL_BASE_URL }}
+          ULC_ADS_CONFIG_URL: \${{ secrets.ULC_ADS_CONFIG_URL }}
+        run: |
+          {
+            echo "YOUTUBE_API_KEY=\${YOUTUBE_API_KEY}"
+            echo "ADMOB_APP_ID=\${ADMOB_APP_ID:-ca-app-pub-3940256099942544~3347511713}"
+            echo "ULC_PORTAL_BASE_URL=\${ULC_PORTAL_BASE_URL:-https://ulcbilisim.com.tr/ulcplayer/}"
+            echo "ULC_ADS_CONFIG_URL=\${ULC_ADS_CONFIG_URL:-https://ulcbilisim.com.tr/ads/}"
+          } > local.properties
+
+      - name: BPM ve Crossfade Birim Testlerini Çalıştır
+        run: gradle testFreeDebugUnitTest testProDebugUnitTest
+
+      - name: Free ve Pro Debug APK Derle
+        run: gradle assembleFreeDebug assembleProDebug
+
+      - name: Free Debug APK Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ulc-player-free-debug-apk
+          path: app/build/outputs/apk/free/debug/*.apk
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Pro Debug APK Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ulc-player-pro-debug-apk
+          path: app/build/outputs/apk/pro/debug/*.apk
+          if-no-files-found: warn
+          retention-days: 14
+`,
+  },
+  {
+    path: '.github/workflows/android-release.yml',
+    language: 'yaml',
+    description: 'v* etiketi push edildiğinde otomatik sürüm APK/AAB ve GitHub Release workflow’u',
+    content: `name: Android Release (Free & Pro)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Sürüm Derlemesi ve GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu İndir
+        uses: actions/checkout@v4
+
+      - name: JDK 17 Kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle Kur ve Önbellekle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Gizli Anahtarlarla local.properties Oluştur
+        env:
+          YOUTUBE_API_KEY: \${{ secrets.YOUTUBE_API_KEY }}
+          ADMOB_APP_ID: \${{ secrets.ADMOB_APP_ID }}
+          ULC_PORTAL_BASE_URL: \${{ secrets.ULC_PORTAL_BASE_URL }}
+          ULC_ADS_CONFIG_URL: \${{ secrets.ULC_ADS_CONFIG_URL }}
+        run: |
+          {
+            echo "YOUTUBE_API_KEY=\${YOUTUBE_API_KEY}"
+            echo "ADMOB_APP_ID=\${ADMOB_APP_ID:-ca-app-pub-3940256099942544~3347511713}"
+            echo "ULC_PORTAL_BASE_URL=\${ULC_PORTAL_BASE_URL:-https://ulcbilisim.com.tr/ulcplayer/}"
+            echo "ULC_ADS_CONFIG_URL=\${ULC_ADS_CONFIG_URL:-https://ulcbilisim.com.tr/ads/}"
+          } > local.properties
+
+      - name: İsteğe Bağlı İmzalama Anahtarını Çöz
+        env:
+          ANDROID_KEYSTORE_BASE64: \${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/ulc-release.jks
+            echo "Keystore dosyası çözümlendi."
+          else
+            echo "Keystore tanımlı değil; imzasız release derlenecek."
+          fi
+
+      - name: Testleri Çalıştır ve Release Derle
+        env:
+          KEYSTORE_PASSWORD: \${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: \${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: \${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle testFreeDebugUnitTest testProDebugUnitTest
+          gradle assembleFreeRelease assembleProRelease bundleFreeRelease bundleProRelease
+
+      - name: Release Dosyalarını GitHub Release’e Ekle
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/build/outputs/apk/free/release/*.apk
+            app/build/outputs/apk/pro/release/*.apk
+            app/build/outputs/bundle/freeRelease/*.aab
+            app/build/outputs/bundle/proRelease/*.aab
+          generate_release_notes: true
+`,
+  },
 ];
+

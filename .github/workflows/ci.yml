@@ -1,0 +1,53 @@
+name: ULC Player CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+  pull_request:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-lint-and-build:
+    name: Web Tip Kontrolü ve Derleme
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu İndir
+        uses: actions/checkout@v4
+
+      - name: Node.js 22 Kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Bağımlılıkları Yükle
+        run: npm ci
+
+      - name: TypeScript Tip Kontrolü (Lint)
+        run: npm run lint
+
+      - name: Üretim Derlemesi (Vite Build)
+        run: npm run build
+        env:
+          YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
+          ADMIN_PASSCODE: ${{ secrets.ADMIN_PASSCODE }}
+
+      - name: Web Derleme Çıktısını Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ulc-player-web-dist
+          path: dist/
+          retention-days: 14

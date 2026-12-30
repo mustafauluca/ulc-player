@@ -1,4 +1,4 @@
-import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -7,8 +7,11 @@ import {
   Folder,
   FolderOpen,
   Heart,
+  ListEnd,
   ListMusic,
   ListPlus,
+  ListStart,
+  MoreVertical,
   MoveRight,
   Pause,
   Play,
@@ -21,7 +24,6 @@ import {
   SkipForward,
   Square,
   Trash2,
-  Upload,
   Volume2,
   Youtube,
 } from 'lucide-react';
@@ -126,6 +128,8 @@ export default function App() {
   const [moveTargetFolder, setMoveTargetFolder] = useState('/Music/ULC Favoriler');
   const [moveModalIds, setMoveModalIds] = useState<string[] | null>(null);
   const [deleteConfirmIds, setDeleteConfirmIds] = useState<string[] | null>(null);
+  const [trackMenuId, setTrackMenuId] = useState<string | null>(null);
+  const [changeNextOpen, setChangeNextOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Portal & Auth (token kept strictly in React memory)
@@ -133,7 +137,6 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<PortalUser | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const crossfadeTriggeredRef = useRef(false);
 
   const showToast = useCallback((text: string) => {
@@ -186,7 +189,6 @@ export default function App() {
       '/Music/ULC Favoriler',
       '/Music/Elektronik',
       '/Music/Akustik',
-      '/Music/Yüklenenler',
     ]);
     for (const t of tracks) set.add(t.folder);
     return Array.from(set).sort();
@@ -338,26 +340,40 @@ export default function App() {
     if (nextId) playTrack(nextId);
   };
 
-  const handleUploadFiles = async (e: ChangeEvent<HTMLInputElement>) => {
-    const list = e.target.files;
-    if (!list || list.length === 0) return;
-    const targetFolder = activeBrowserFolder || '/Music/Yüklenenler';
-    const loaded: AudioTrack[] = [];
-    for (const file of Array.from(list)) {
-      if (!/\.(mp3|wav)$/i.test(file.name)) continue;
-      try {
-        const track = await dualDeckEngine.loadLocalFile(file, targetFolder);
-        loaded.push(track);
-      } catch {
-        showToast(`${file.name} çözümlenemedi.`);
-      }
-    }
-    if (loaded.length > 0) {
-      setTracks((prev) => [...loaded, ...prev]);
-      showToast(`${loaded.length} dosya yüklendi ve BPM analizi tamamlandı.`);
-    }
-    e.target.value = '';
-  };
+  const setUpNext = useCallback(
+    (trackId: string) => {
+      setQueueIds((prev) => {
+        const base = prev.length > 0 ? [...prev] : tracks.map((t) => t.id);
+        const filtered = base.filter((id) => id !== trackId);
+        const currentIdx = currentTrackId ? filtered.indexOf(currentTrackId) : -1;
+        const insertAt = currentIdx >= 0 ? currentIdx + 1 : 0;
+        filtered.splice(insertAt, 0, trackId);
+        return filtered;
+      });
+      setShuffle(false);
+      const t = tracks.find((item) => item.id === trackId);
+      setChangeNextOpen(false);
+      setTrackMenuId(null);
+      if (t) showToast(`"${t.title}" sıradaki parça olarak ayarlandı.`);
+    },
+    [currentTrackId, tracks, showToast]
+  );
+
+  const appendToQueue = useCallback(
+    (trackId: string) => {
+      setQueueIds((prev) => {
+        const base = prev.length > 0 ? [...prev] : tracks.map((t) => t.id);
+        if (base.includes(trackId)) {
+          return [...base.filter((id) => id !== trackId), trackId];
+        }
+        return [...base, trackId];
+      });
+      const t = tracks.find((item) => item.id === trackId);
+      setTrackMenuId(null);
+      if (t) showToast(`"${t.title}" sıraya eklendi.`);
+    },
+    [tracks, showToast]
+  );
 
   const toggleLike = (trackId: string) => {
     setTracks((prev) => prev.map((t) => (t.id === trackId ? { ...t, liked: !t.liked } : t)));
@@ -449,16 +465,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0E1116] text-[#F2F4F8] flex flex-col">
-      {/* Hidden File Input for Real Local MP3/WAV Loading */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".mp3,.wav,audio/mpeg,audio/wav"
-        multiple
-        onChange={(e) => void handleUploadFiles(e)}
-        className="hidden"
-      />
-
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-30 bg-[#0E1116]/95 backdrop-blur-md border-b border-[#2A3242]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
@@ -569,18 +575,10 @@ export default function App() {
                   </div>
 
                   {defaultFolderTracks.length === 0 ? (
-                    <div className="rounded-2xl border border-[#2A3242] bg-[#1A1F29] p-8 text-center space-y-3">
+                    <div className="rounded-2xl border border-[#2A3242] bg-[#1A1F29] p-8 text-center">
                       <p className="text-sm text-[#9AA3B2]">
                         Seçili klasörde .mp3 veya .wav dosyası bulunmuyor.
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-[#4CC9F0] px-5 text-sm font-semibold text-[#0E1116]"
-                      >
-                        <Upload className="w-4 h-4" />
-                        MP3 / WAV Dosyası Ekle
-                      </button>
                     </div>
                   ) : (
                     <div className="divide-y divide-[#2A3242] rounded-2xl border border-[#2A3242] bg-[#1A1F29]">
@@ -626,13 +624,14 @@ export default function App() {
                                   <span className="font-mono tabular-nums">
                                     {formatDuration(track.durationMs)}
                                   </span>
+                                  {nextTrack?.id === track.id ? ' · Sıradaki' : ''}
                                 </p>
                               </div>
                             </button>
                             <button
                               type="button"
                               onClick={() => toggleLike(track.id)}
-                              className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:bg-[#222936]"
+                              className="min-h-[48px] min-w-[44px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:bg-[#222936]"
                               aria-label={track.liked ? 'Beğenmekten vazgeç' : 'Beğen'}
                             >
                               <Heart
@@ -643,11 +642,11 @@ export default function App() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setAddToPlaylistTrackIds([track.id])}
-                              className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#4CC9F0] hover:bg-[#222936]"
-                              aria-label="Listeye ekle"
+                              onClick={() => setTrackMenuId(track.id)}
+                              className="min-h-[48px] min-w-[44px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#F2F4F8] hover:bg-[#222936]"
+                              aria-label="Parça seçenekleri"
                             >
-                              <ListPlus className="w-5 h-5" />
+                              <MoreVertical className="w-5 h-5" />
                             </button>
                           </div>
                         );
@@ -837,23 +836,13 @@ export default function App() {
               {/* TAB 3: DOSYALAR */}
               {playerTab === 'files' && (
                 <section className="space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-                    <div>
-                      <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F2F4F8] tracking-tight">
-                        Dosya Tarayıcısı
-                      </h1>
-                      <p className="text-sm text-[#9AA3B2]">
-                        Yalnızca mp3/wav içeren ve gizlenmeyen klasörler · MediaStore &amp; SAF uyumlu
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="min-h-[48px] inline-flex items-center gap-2 rounded-xl border border-[#2A3242] bg-[#1A1F29] px-4 text-sm font-medium text-[#4CC9F0] hover:border-[#4CC9F0] whitespace-nowrap shrink-0"
-                    >
-                      <Upload className="w-4 h-4" />
-                      MP3 / WAV Yükle
-                    </button>
+                  <div>
+                    <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F2F4F8] tracking-tight">
+                      Dosya Tarayıcısı
+                    </h1>
+                    <p className="text-sm text-[#9AA3B2]">
+                      Yalnızca mp3/wav içeren ve gizlenmeyen klasörler · MediaStore &amp; SAF uyumlu
+                    </p>
                   </div>
 
                   {/* Folder Chips (interactive filters) */}
@@ -986,7 +975,16 @@ export default function App() {
                                 <span className="font-mono tabular-nums">
                                   {formatDuration(track.durationMs)}
                                 </span>
+                                {nextTrack?.id === track.id ? ' · Sıradaki' : ''}
                               </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTrackMenuId(track.id)}
+                              className="min-h-[48px] min-w-[44px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#F2F4F8]"
+                              aria-label="Parça seçenekleri"
+                            >
+                              <MoreVertical className="w-4 h-4" />
                             </button>
                             <button
                               type="button"
@@ -1144,31 +1142,15 @@ export default function App() {
                 </p>
               )}
 
-              {/* Actions */}
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!snapshot.isPlaying && currentTrackId) {
-                      playTrack(currentTrackId);
-                      setTimeout(() => triggerNextWithCrossfade(), 180);
-                    } else {
-                      triggerNextWithCrossfade();
-                    }
-                  }}
-                  className="w-full min-h-[48px] rounded-xl bg-[#FFB020] text-[#0E1116] text-sm font-semibold hover:bg-[#FFC14D] transition-colors"
-                >
-                  Şimdi Crossfade Dene
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#2A3242] bg-[#0E1116] text-sm text-[#F2F4F8] hover:border-[#4CC9F0] transition-colors"
-                >
-                  <Upload className="w-4 h-4 text-[#4CC9F0]" />
-                  Kendi MP3 / WAV Dosyanı Yükle
-                </button>
-              </div>
+              {/* Queue Action */}
+              <button
+                type="button"
+                onClick={() => setChangeNextOpen(true)}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#2A3242] bg-[#0E1116] text-sm font-medium text-[#F2F4F8] hover:border-[#4CC9F0] transition-colors"
+              >
+                <ListStart className="w-4 h-4 text-[#4CC9F0]" />
+                Sıradaki Parçayı Değiştir
+              </button>
 
               {/* Volume */}
               <div className="flex items-center gap-3 pt-1">
@@ -1445,6 +1427,139 @@ export default function App() {
                 Onayla ve Sil
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Track Action Sheet (Hemen Çal / Sıradaki Yap / Sıraya Ekle / Listeye Ekle) */}
+      {trackMenuId && (() => {
+        const track = tracks.find((t) => t.id === trackMenuId);
+        if (!track) return null;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+            onClick={() => setTrackMenuId(null)}
+          >
+            <div
+              className="w-full max-w-sm rounded-2xl border border-[#2A3242] bg-[#1A1F29] p-5 space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 pb-3 border-b border-[#2A3242]">
+                <img
+                  src={track.coverUrl}
+                  alt={track.title}
+                  referrerPolicy="no-referrer"
+                  className="w-11 h-11 rounded-lg object-cover shrink-0 bg-[#0E1116]"
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#F2F4F8] truncate">{track.title}</p>
+                  <p className="text-xs text-[#9AA3B2] truncate">{track.artist}</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  playTrack(track.id);
+                  setTrackMenuId(null);
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 text-sm font-medium text-[#F2F4F8] hover:bg-[#222936]"
+              >
+                <Play className="w-4 h-4 text-[#FFB020] fill-[#FFB020]" />
+                Hemen Çal
+              </button>
+              <button
+                type="button"
+                onClick={() => setUpNext(track.id)}
+                className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 text-sm font-medium text-[#F2F4F8] hover:bg-[#222936]"
+              >
+                <ListStart className="w-4 h-4 text-[#4CC9F0]" />
+                Sıradaki Yap
+              </button>
+              <button
+                type="button"
+                onClick={() => appendToQueue(track.id)}
+                className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 text-sm font-medium text-[#F2F4F8] hover:bg-[#222936]"
+              >
+                <ListEnd className="w-4 h-4 text-[#9AA3B2]" />
+                Sıraya Ekle
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddToPlaylistTrackIds([track.id]);
+                  setTrackMenuId(null);
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 text-sm font-medium text-[#F2F4F8] hover:bg-[#222936]"
+              >
+                <ListPlus className="w-4 h-4 text-[#9AA3B2]" />
+                Listeye Ekle
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTrackMenuId(null)}
+                className="w-full min-h-[48px] rounded-xl border border-[#2A3242] text-sm text-[#9AA3B2] mt-1"
+              >
+                Kapat
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Change Next Track Picker */}
+      {changeNextOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setChangeNextOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[#2A3242] bg-[#1A1F29] p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h3 className="font-display text-lg font-bold text-[#F2F4F8]">
+                Sıradaki Parçayı Seç
+              </h3>
+              <p className="text-xs text-[#9AA3B2] mt-0.5">
+                Seçtiğiniz parça crossfade geçişiyle bir sonraki olarak çalınır.
+              </p>
+            </div>
+            <div className="divide-y divide-[#2A3242] max-h-80 overflow-y-auto">
+              {tracks
+                .filter((t) => t.id !== currentTrackId)
+                .map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setUpNext(t.id)}
+                    className="w-full min-h-[56px] flex items-center gap-3 py-2 text-left hover:text-[#4CC9F0]"
+                  >
+                    <img
+                      src={t.coverUrl}
+                      alt={t.title}
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-lg object-cover shrink-0 bg-[#0E1116]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-[#F2F4F8] truncate">{t.title}</p>
+                      <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
+                        {t.analysis?.bpm ? `${t.analysis.bpm} BPM` : '— BPM'} ·{' '}
+                        {formatDuration(t.durationMs)}
+                        {nextTrack?.id === t.id ? ' · Şu an sıradaki' : ''}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setChangeNextOpen(false)}
+              className="w-full min-h-[48px] rounded-xl border border-[#2A3242] text-sm text-[#9AA3B2]"
+            >
+              İptal
+            </button>
           </div>
         </div>
       )}
