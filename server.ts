@@ -1062,17 +1062,20 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', 'attachment; filename="ULCPlayer-Android-Kotlin.zip"');
     const require = createRequire(import.meta.url);
-    const archiverFn = require('archiver') as (
-      format: 'zip',
-      opts: { zlib: { level: number } }
-    ) => {
-      on: (event: string, cb: () => void) => void;
-      pipe: (dest: Response) => void;
-      append: (content: string, opts: { name: string }) => void;
-      file: (absPath: string, opts: { name: string }) => void;
-      finalize: () => Promise<void>;
+    const archiverMod = require('archiver') as {
+      ZipArchive?: new (opts: { zlib: { level: number } }) => {
+        on: (event: string, cb: (err?: unknown) => void) => void;
+        pipe: (dest: Response) => void;
+        append: (content: string, opts: { name: string }) => void;
+        file: (absPath: string, opts: { name: string }) => void;
+        finalize: () => Promise<void>;
+      };
     };
-    const archive = archiverFn('zip', { zlib: { level: 9 } });
+    if (typeof archiverMod.ZipArchive !== 'function') {
+      res.status(500).json({ error: 'ZIP arşivi oluşturulamadı.' });
+      return;
+    }
+    const archive = new archiverMod.ZipArchive({ zlib: { level: 9 } });
     archive.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });

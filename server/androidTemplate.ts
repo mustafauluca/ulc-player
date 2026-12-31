@@ -33,6 +33,7 @@ const DESCRIPTION_MAP: Record<string, string> = {
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/audio/BpmAnalyzer.kt': 'Cihaz içi BPM ve sessizlik analizcisi',
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/audio/CrossfadePlanner.kt': 'Smart / Normal / Off crossfade karar motoru',
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/audio/PlaybackService.kt': 'Media3 MediaSessionService arka plan motoru',
+  'app/src/main/java/tr/com/ulcbilisim/ulcplayer/data/PlaylistStore.kt': 'Çalma listesi kalıcı saklama ve JSON dönüştürücü',
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/data/db/UlcDatabase.kt': 'Room veritabanı şeması ve DAO',
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/ui/youtube/YouTubeScreen.kt': 'Resmi YouTube IFrame oynatıcı bileşeni',
   'app/src/free/java/tr/com/ulcbilisim/ulcplayer/ads/AdManager.kt': 'Free sürüm AdMob test geçiş reklamı ve UMP',
