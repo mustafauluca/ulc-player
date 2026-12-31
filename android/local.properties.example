@@ -1,0 +1,5 @@
+# Kopyalayıp local.properties olarak adlandırın (Git'e eklenmez)
+YOUTUBE_API_KEY=
+ADMOB_APP_ID=ca-app-pub-3940256099942544~3347511713
+ULC_PORTAL_BASE_URL=https://ulcbilisim.com.tr/ulcplayer/
+ULC_ADS_CONFIG_URL=https://ulcbilisim.com.tr/ads/

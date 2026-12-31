@@ -1,0 +1,73 @@
+name: Android Release (Free & Pro)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-android:
+    name: Release APK/AAB ve GitHub Release
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+
+    steps:
+      - name: Depoyu İndir
+        uses: actions/checkout@v4
+
+      - name: JDK 17 Kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK 36 Kur
+        uses: android-actions/setup-android@v3
+
+      - name: SDK Platform 36 ve Build Tools Kur
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Gradle Kur ve Önbellekle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          build-root-directory: android
+
+      - name: Gizli Anahtarlarla local.properties Oluştur
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ULC_PORTAL_BASE_URL: ${{ secrets.ULC_PORTAL_BASE_URL }}
+          ULC_ADS_CONFIG_URL: ${{ secrets.ULC_ADS_CONFIG_URL }}
+        run: |
+          {
+            echo "sdk.dir=${ANDROID_HOME}"
+            echo "YOUTUBE_API_KEY=${YOUTUBE_API_KEY}"
+            echo "ADMOB_APP_ID=${ADMOB_APP_ID:-ca-app-pub-3940256099942544~3347511713}"
+            echo "ULC_PORTAL_BASE_URL=${ULC_PORTAL_BASE_URL:-https://ulcbilisim.com.tr/ulcplayer/}"
+            echo "ULC_ADS_CONFIG_URL=${ULC_ADS_CONFIG_URL:-https://ulcbilisim.com.tr/ads/}"
+          } > local.properties
+
+      - name: Birim Testleri ve Release Derlemesi
+        run: |
+          gradle testFreeDebugUnitTest testProDebugUnitTest
+          gradle assembleFreeRelease assembleProRelease bundleFreeRelease bundleProRelease
+
+      - name: GitHub Release Dosyalarını Yükle
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            android/app/build/outputs/apk/free/release/*.apk
+            android/app/build/outputs/apk/pro/release/*.apk
+            android/app/build/outputs/bundle/freeRelease/*.aab
+            android/app/build/outputs/bundle/proRelease/*.aab
+          generate_release_notes: true
