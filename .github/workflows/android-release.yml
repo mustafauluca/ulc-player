@@ -27,13 +27,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Android SDK 36 Kur
-        uses: android-actions/setup-android@v3
-
       - name: SDK Platform 36 ve Build Tools Kur
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Gradle Kur ve Önbellekle
         uses: gradle/actions/setup-gradle@v4
