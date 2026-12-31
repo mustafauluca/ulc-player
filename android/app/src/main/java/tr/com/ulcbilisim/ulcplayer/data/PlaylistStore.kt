@@ -91,3 +91,84 @@ object PlaylistStore {
         return arr.toString()
     }
 }
+
+data class HistoryEntry(
+    val track: AudioTrackItem,
+    val playedAtMs: Long
+)
+
+object HistoryStore {
+    const val MAX_RETENTION_MS = 24L * 3_600_000L
+
+    fun pruneTo24h(entries: List<HistoryEntry>, nowMs: Long = System.currentTimeMillis()): List<HistoryEntry> =
+        entries
+            .filter { nowMs - it.playedAtMs <= MAX_RETENTION_MS }
+            .sortedByDescending { it.playedAtMs }
+            .distinctBy { it.track.id }
+
+    fun filterByHours(
+        entries: List<HistoryEntry>,
+        hours: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<HistoryEntry> {
+        val windowMs = hours.coerceIn(1, 24).toLong() * 3_600_000L
+        return entries
+            .filter { nowMs - it.playedAtMs in 0..windowMs }
+            .sortedByDescending { it.playedAtMs }
+    }
+
+    fun decode(raw: String?): List<HistoryEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val now = System.currentTimeMillis()
+        val parsed = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val playedAt = obj.optLong("playedAtMs", 0L)
+                    if (playedAt <= 0L || now - playedAt > MAX_RETENTION_MS) continue
+                    val uriStr = obj.optString("uri").trim()
+                    val trackId = obj.optString("id").trim()
+                    if (uriStr.isEmpty() || trackId.isEmpty()) continue
+                    add(
+                        HistoryEntry(
+                            track = AudioTrackItem(
+                                id = trackId,
+                                uri = Uri.parse(uriStr),
+                                title = obj.optString("title", "Parça"),
+                                artist = obj.optString("artist", "Bilinmeyen Sanatçı"),
+                                folderName = obj.optString("folderName", "Müzikler"),
+                                extension = obj.optString("extension", "mp3"),
+                                durationMs = obj.optLong("durationMs", 0L),
+                                sizeBytes = obj.optLong("sizeBytes", 0L),
+                                source = obj.optString("source", "MediaStore")
+                            ),
+                            playedAtMs = playedAt
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+        return pruneTo24h(parsed, now)
+    }
+
+    fun encode(entries: List<HistoryEntry>): String {
+        val arr = JSONArray()
+        for (entry in pruneTo24h(entries)) {
+            val t = entry.track
+            val obj = JSONObject()
+            obj.put("id", t.id)
+            obj.put("uri", t.uri.toString())
+            obj.put("title", t.title)
+            obj.put("artist", t.artist)
+            obj.put("folderName", t.folderName)
+            obj.put("extension", t.extension)
+            obj.put("durationMs", t.durationMs)
+            obj.put("sizeBytes", t.sizeBytes)
+            obj.put("source", t.source)
+            obj.put("playedAtMs", entry.playedAtMs)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+}

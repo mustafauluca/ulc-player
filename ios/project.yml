@@ -1,0 +1,74 @@
+name: ULCPlayer
+options:
+  bundleIdPrefix: tr.com.ulcbilisim
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: tr
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  ULCPlayer:
+    type: application
+    platform: iOS
+    sources:
+      - path: ULCPlayer
+        excludes:
+          - "Config/*.xcconfig"
+          - "Config/Info.plist"
+    settings:
+      base:
+        PRODUCT_NAME: ULCPlayer
+        PRODUCT_BUNDLE_IDENTIFIER: tr.com.ulcbilisim.ulcplayer
+        APP_DISPLAY_NAME: "ULC Player"
+        INFOPLIST_FILE: ULCPlayer/Config/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIconFree
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "FREE_VERSION"
+        CODE_SIGNING_ALLOWED: NO
+    scheme:
+      testTargets:
+        - ULCPlayerTests
+
+  ULCPlayerPro:
+    type: application
+    platform: iOS
+    sources:
+      - path: ULCPlayer
+        excludes:
+          - "Config/*.xcconfig"
+          - "Config/Info.plist"
+    settings:
+      base:
+        PRODUCT_NAME: ULCPlayerPro
+        PRODUCT_BUNDLE_IDENTIFIER: tr.com.ulcbilisim.ulcplayer.pro
+        APP_DISPLAY_NAME: "ULC Player Pro"
+        INFOPLIST_FILE: ULCPlayer/Config/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIconPro
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "PRO_VERSION"
+        CODE_SIGNING_ALLOWED: NO
+
+  ULCPlayerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ULCPlayerTests
+    dependencies:
+      - target: ULCPlayer
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/ULCPlayer.app/ULCPlayer"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGNING_ALLOWED: NO

@@ -1,0 +1,98 @@
+name: iOS Build & Test (Free & Pro)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-ci.yml"
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    name: Test ve iOS Derlemesi (Free & Pro)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ios
+
+    steps:
+      - name: Depoyu İndir
+        uses: actions/checkout@v4
+
+      - name: XcodeGen Kur
+        run: brew install xcodegen
+
+      - name: Xcode Projesini Oluştur
+        run: xcodegen generate
+
+      - name: iOS Simulator Hedefini Belirle
+        id: sim
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone | grep -m1 -E 'iPhone (16|15|14)' | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
+          if [ -z "$SIM_ID" ]; then
+            SIM_ID=$(xcrun simctl list devices available iPhone | grep -m1 -E '\([A-F0-9-]+\)' | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
+          fi
+          echo "id=${SIM_ID}" >> "$GITHUB_OUTPUT"
+          echo "Seçilen simulator: ${SIM_ID}"
+
+      - name: Birim Testlerini Çalıştır
+        run: |
+          xcodebuild test \
+            -project ULCPlayer.xcodeproj \
+            -scheme ULCPlayer \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Free Simulator Uygulamasını Derle
+        run: |
+          xcodebuild build \
+            -project ULCPlayer.xcodeproj \
+            -scheme ULCPlayer \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/Free \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Pro Simulator Uygulamasını Derle
+        run: |
+          xcodebuild build \
+            -project ULCPlayer.xcodeproj \
+            -scheme ULCPlayerPro \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/Pro \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Free iOS Artifact Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ulc-player-ios-free-simulator
+          path: ios/build/Free/Build/Products/Debug-iphonesimulator/ULCPlayer.app
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Pro iOS Artifact Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ulc-player-ios-pro-simulator
+          path: ios/build/Pro/Build/Products/Debug-iphonesimulator/ULCPlayerPro.app
+          if-no-files-found: error
+          retention-days: 14

@@ -3,6 +3,7 @@ package tr.com.ulcbilisim.ulcplayer
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -37,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,7 +71,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -116,6 +119,8 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.compose.material3.SliderDefaults
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -124,6 +129,8 @@ import tr.com.ulcbilisim.ulcplayer.audio.AudioFolderGroup
 import tr.com.ulcbilisim.ulcplayer.audio.AudioScanner
 import tr.com.ulcbilisim.ulcplayer.audio.AudioTrackItem
 import tr.com.ulcbilisim.ulcplayer.audio.TransitionMode
+import tr.com.ulcbilisim.ulcplayer.data.HistoryEntry
+import tr.com.ulcbilisim.ulcplayer.data.HistoryStore
 import tr.com.ulcbilisim.ulcplayer.data.PlaylistStore
 import tr.com.ulcbilisim.ulcplayer.data.UserPlaylist
 import tr.com.ulcbilisim.ulcplayer.theme.UlcAccentAmber
@@ -152,7 +159,14 @@ private object PrefKeys {
     val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
     val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
     val PLAYLISTS_JSON = stringPreferencesKey("playlists_json")
+    val PLAY_HISTORY_JSON = stringPreferencesKey("play_history_json")
+    val HISTORY_HOURS = intPreferencesKey("history_hours")
+    val COMPACT_LIST_VIEW = booleanPreferencesKey("compact_list_view")
+    val ROTATION_LOCKED = booleanPreferencesKey("rotation_locked")
 }
+
+private const val QUICK_PREFS_NAME = "ulc_quick_prefs"
+private const val QUICK_KEY_ROTATION_LOCKED = "rotation_locked"
 
 private enum class UlcTab(val label: String, val icon: ImageVector) {
     FOLDER("Klasör", Icons.Rounded.Folder),
@@ -199,8 +213,19 @@ private fun formatSizeMb(bytes: Long): String {
 }
 
 class MainActivity : ComponentActivity() {
+    private fun applyRotationLock(locked: Boolean) {
+        requestedOrientation = if (locked) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val quickPrefs = getSharedPreferences(QUICK_PREFS_NAME, Context.MODE_PRIVATE)
+        val initialRotationLocked = quickPrefs.getBoolean(QUICK_KEY_ROTATION_LOCKED, true)
+        applyRotationLock(initialRotationLocked)
         enableEdgeToEdge()
         val adManager = AdManager(applicationContext)
 
@@ -209,7 +234,13 @@ class MainActivity : ComponentActivity() {
                 adManager.requestConsentAndMaybeShowOnce(this@MainActivity, isUnder18 = false)
             }
             UlcPlayerTheme {
-                UlcPlayerApp()
+                UlcPlayerApp(
+                    initialRotationLocked = initialRotationLocked,
+                    onRotationLockChanged = { locked ->
+                        quickPrefs.edit().putBoolean(QUICK_KEY_ROTATION_LOCKED, locked).apply()
+                        applyRotationLock(locked)
+                    }
+                )
             }
         }
     }
@@ -217,7 +248,10 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun UlcPlayerApp() {
+private fun UlcPlayerApp(
+    initialRotationLocked: Boolean,
+    onRotationLockChanged: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isProFlavor = !BuildConfig.ADS_ENABLED
@@ -242,16 +276,22 @@ private fun UlcPlayerApp() {
     var scanNonce by remember { mutableIntStateOf(0) }
     var showAllDeviceInFolderTab by remember { mutableStateOf(false) }
 
-    // Playlists & multi-selection state
+    // Playlists, history archive, view mode & multi-selection state
     var playlists by remember { mutableStateOf(PlaylistStore.defaultPlaylists()) }
+    var playHistory by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
+    var historyHours by remember { mutableIntStateOf(6) }
+    var compactListView by remember { mutableStateOf(true) }
+    var rotationLocked by remember { mutableStateOf(initialRotationLocked) }
     var openedPlaylistId by remember { mutableStateOf<String?>(null) }
     var showQueueInPlaylists by remember { mutableStateOf(false) }
+    var showHistoryInPlaylists by remember { mutableStateOf(false) }
     var folderSelectionMode by remember { mutableStateOf(false) }
     var folderSelectedIds by remember { mutableStateOf(setOf<String>()) }
     var deviceFolderSelectionMode by remember { mutableStateOf(false) }
     var deviceFolderSelectedIds by remember { mutableStateOf(setOf<String>()) }
     var pendingPlaylistTracks by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
+    var cachedDurations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
 
     // Playback queue & state
     var playQueue by remember { mutableStateOf<List<AudioTrackItem>>(emptyList()) }
@@ -259,10 +299,13 @@ private fun UlcPlayerApp() {
     var currentTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekProgress by remember { mutableFloatStateOf(0f) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var activeDeck by remember { mutableIntStateOf(0) }
     var isCrossfading by remember { mutableStateOf(false) }
+    val crossfadeJobRef = remember { arrayOf<Job?>(null) }
 
     var crossfadeSec by remember { mutableIntStateOf(5) }
     var transitionMode by remember { mutableStateOf(TransitionMode.SMART) }
@@ -273,7 +316,15 @@ private fun UlcPlayerApp() {
     var youtubeIdInput by remember { mutableStateOf("") }
     var activeYoutubeId by remember { mutableStateOf("") }
 
-    // Dual ExoPlayer decks for real audio playback & smooth crossfade
+    // Compute tracks played within configured 6/12/24h window for top-left * marker
+    val recentHistoryEntries = remember(playHistory, historyHours) {
+        HistoryStore.filterByHours(playHistory, historyHours)
+    }
+    val recentTrackIds = remember(recentHistoryEntries) {
+        recentHistoryEntries.map { it.track.id }.toSet()
+    }
+
+    // Dual ExoPlayer decks (handleAudioFocus=false on both prevents one deck pausing/ducking the other during overlap)
     val decks = remember {
         val attrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -281,7 +332,7 @@ private fun UlcPlayerApp() {
             .build()
         arrayOf(
             ExoPlayer.Builder(context)
-                .setAudioAttributes(attrs, true)
+                .setAudioAttributes(attrs, false)
                 .setHandleAudioBecomingNoisy(true)
                 .build(),
             ExoPlayer.Builder(context)
@@ -293,18 +344,38 @@ private fun UlcPlayerApp() {
 
     DisposableEffect(Unit) {
         onDispose {
+            crossfadeJobRef[0]?.cancel()
             decks[0].release()
             decks[1].release()
         }
     }
 
+    fun recordPlayedTrack(track: AudioTrackItem) {
+        val enriched = if (track.durationMs <= 0L) {
+            track.copy(durationMs = cachedDurations[track.id] ?: 0L)
+        } else {
+            track
+        }
+        val updated = HistoryStore.pruneTo24h(listOf(HistoryEntry(enriched, System.currentTimeMillis())) + playHistory)
+        playHistory = updated
+        scope.launch {
+            context.playerPrefs.edit { it[PrefKeys.PLAY_HISTORY_JSON] = HistoryStore.encode(updated) }
+        }
+    }
+
+    fun cancelActiveCrossfade() {
+        crossfadeJobRef[0]?.cancel()
+        crossfadeJobRef[0] = null
+        isCrossfading = false
+    }
+
     fun playTrackAt(trackList: List<AudioTrackItem>, index: Int) {
         if (index !in trackList.indices) return
         val track = trackList[index]
+        cancelActiveCrossfade()
         playQueue = trackList
         currentIndex = index
         currentTrack = track
-        isCrossfading = false
         val player = decks[activeDeck]
         val other = decks[1 - activeDeck]
         other.pause()
@@ -315,8 +386,9 @@ private fun UlcPlayerApp() {
         player.play()
         isPlaying = true
         positionMs = 0L
-        durationMs = track.durationMs
+        durationMs = track.durationMs.takeIf { it > 0L } ?: (cachedDurations[track.id] ?: 0L)
         progress = 0f
+        recordPlayedTrack(track)
     }
 
     fun enqueueNext(track: AudioTrackItem) {
@@ -418,31 +490,45 @@ private fun UlcPlayerApp() {
         if (playQueue.isEmpty() || isCrossfading) return
         val nextIndex = if (currentIndex + 1 < playQueue.size) currentIndex + 1 else 0
         val nextTrack = playQueue[nextIndex]
-        if (transitionMode == TransitionMode.OFF || nextTrack.id == currentTrack?.id) {
-            playTrackAt(playQueue, nextIndex)
-            return
-        }
-
         val outgoingDeck = activeDeck
         val incomingDeck = 1 - activeDeck
         val outPlayer = decks[outgoingDeck]
         val inPlayer = decks[incomingDeck]
 
+        if (transitionMode == TransitionMode.OFF || nextTrack.id == currentTrack?.id || !outPlayer.isPlaying) {
+            playTrackAt(playQueue, nextIndex)
+            return
+        }
+
+        cancelActiveCrossfade()
         isCrossfading = true
         inPlayer.volume = 0f
         inPlayer.setMediaItem(MediaItem.fromUri(nextTrack.uri))
         inPlayer.prepare()
-        inPlayer.play()
 
         val fadeDurationMs = (crossfadeSec.coerceIn(1, 12) * 1000L)
-        scope.launch {
-            val steps = 20
-            val stepDelay = (fadeDurationMs / steps).coerceAtLeast(50L)
+        crossfadeJobRef[0] = scope.launch {
+            // Wait briefly until incoming deck finishes buffering so fade is audible from the start
+            var waited = 0L
+            while (inPlayer.playbackState == Player.STATE_BUFFERING && waited < 1200L) {
+                delay(40L)
+                waited += 40L
+            }
+            if (inPlayer.playbackState == Player.STATE_IDLE) {
+                isCrossfading = false
+                playTrackAt(playQueue, nextIndex)
+                return@launch
+            }
+            inPlayer.play()
+            recordPlayedTrack(nextTrack)
+
+            val stepDelay = 40L
+            val steps = (fadeDurationMs / stepDelay).toInt().coerceIn(12, 300)
             for (i in 1..steps) {
                 val t = i / steps.toFloat()
                 val smooth = if (transitionMode == TransitionMode.SMART) t * t * (3f - 2f * t) else t
-                outPlayer.volume = cos(smooth * PI * 0.5).toFloat()
-                inPlayer.volume = sin(smooth * PI * 0.5).toFloat()
+                outPlayer.volume = cos(smooth * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                inPlayer.volume = sin(smooth * PI * 0.5).toFloat().coerceIn(0f, 1f)
                 delay(stepDelay)
             }
             outPlayer.pause()
@@ -452,7 +538,7 @@ private fun UlcPlayerApp() {
             currentIndex = nextIndex
             currentTrack = nextTrack
             isCrossfading = false
-            isPlaying = true
+            isPlaying = inPlayer.isPlaying
         }
     }
 
@@ -462,20 +548,29 @@ private fun UlcPlayerApp() {
         playTrackAt(playQueue, prevIndex)
     }
 
-    // Track position & trigger crossfade near the end
-    LaunchedEffect(activeDeck, isPlaying, currentTrack?.id) {
+    // Persistent playback polling loop (keyed on Unit so buffering state NEVER kills crossfade or progress tracking!)
+    LaunchedEffect(Unit) {
         while (true) {
             val player = decks[activeDeck]
             val pos = player.currentPosition.coerceAtLeast(0L)
-            val dur = player.duration.takeIf { it > 0L } ?: (currentTrack?.durationMs ?: 0L)
+            val liveDur = player.duration.takeIf { it > 0L } ?: 0L
+            val activeItem = currentTrack
+            if (liveDur > 0L && activeItem != null && cachedDurations[activeItem.id] != liveDur) {
+                cachedDurations = cachedDurations + (activeItem.id to liveDur)
+            }
+            val dur = if (liveDur > 0L) liveDur else (activeItem?.durationMs ?: 0L)
             positionMs = pos
             durationMs = dur
-            progress = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
-            isPlaying = player.isPlaying
+            if (!isSeeking) {
+                progress = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+            }
+            isPlaying = player.isPlaying || (player.playbackState == Player.STATE_BUFFERING && player.playWhenReady)
 
             if (!isCrossfading && player.isPlaying && dur > 3000L && playQueue.size > 1) {
                 val remainingMs = dur - pos
-                val triggerMs = if (transitionMode == TransitionMode.OFF) 300L else crossfadeSec * 1000L
+                val effectiveFadeMs = (crossfadeSec.coerceIn(1, 12) * 1000L)
+                    .coerceAtMost((dur * 0.45).toLong().coerceAtLeast(1000L))
+                val triggerMs = if (transitionMode == TransitionMode.OFF) 350L else effectiveFadeMs
                 if (remainingMs in 1..triggerMs) {
                     startCrossfadeToNext()
                 }
@@ -483,7 +578,7 @@ private fun UlcPlayerApp() {
                 val nextIndex = if (currentIndex + 1 < playQueue.size) currentIndex + 1 else 0
                 playTrackAt(playQueue, nextIndex)
             }
-            delay(250L)
+            delay(180L)
         }
     }
 
@@ -551,6 +646,12 @@ private fun UlcPlayerApp() {
         skipSilence = prefs[PrefKeys.SKIP_SILENCE] ?: true
         backgroundPlayback = prefs[PrefKeys.BACKGROUND_PLAYBACK] ?: true
         playlists = PlaylistStore.decode(prefs[PrefKeys.PLAYLISTS_JSON])
+        playHistory = HistoryStore.decode(prefs[PrefKeys.PLAY_HISTORY_JSON])
+        historyHours = (prefs[PrefKeys.HISTORY_HOURS] ?: 6).takeIf { it in listOf(6, 12, 24) } ?: 6
+        compactListView = prefs[PrefKeys.COMPACT_LIST_VIEW] ?: true
+        val savedRotationLock = prefs[PrefKeys.ROTATION_LOCKED] ?: true
+        rotationLocked = savedRotationLock
+        onRotationLockChanged(savedRotationLock)
 
         val setupDone = prefs[PrefKeys.FIRST_LAUNCH_DONE] ?: false
         audioPermissionGranted = hasAudioPermission(context)
@@ -593,6 +694,9 @@ private fun UlcPlayerApp() {
                 it[PrefKeys.AVOID_FADE_OUT] = avoidFadeOut
                 it[PrefKeys.SKIP_SILENCE] = skipSilence
                 it[PrefKeys.BACKGROUND_PLAYBACK] = backgroundPlayback
+                it[PrefKeys.HISTORY_HOURS] = historyHours
+                it[PrefKeys.COMPACT_LIST_VIEW] = compactListView
+                it[PrefKeys.ROTATION_LOCKED] = rotationLocked
             }
         }
     }
@@ -627,8 +731,21 @@ private fun UlcPlayerApp() {
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = UlcBackground),
                 actions = {
                     IconButton(
+                        onClick = {
+                            compactListView = !compactListView
+                            persistSettings()
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (compactListView) Icons.Rounded.ViewAgenda else Icons.AutoMirrored.Rounded.FormatListBulleted,
+                            contentDescription = if (compactListView) "Kart Görünümü" else "Kompakt Liste",
+                            tint = UlcTextPrimary
+                        )
+                    }
+                    IconButton(
                         onClick = { scanNonce++ },
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
@@ -654,21 +771,53 @@ private fun UlcPlayerApp() {
         },
         bottomBar = {
             Column(modifier = Modifier.background(UlcCard)) {
-                LinearProgressIndicator(
-                    progress = { progress },
+                val displayedProgress = if (isSeeking) seekProgress else progress
+                val displayedPosMs = if (isSeeking && durationMs > 0L) {
+                    (seekProgress * durationMs).toLong()
+                } else {
+                    positionMs
+                }
+                Slider(
+                    value = displayedProgress.coerceIn(0f, 1f),
+                    onValueChange = { value ->
+                        if (durationMs > 0L && currentTrack != null) {
+                            isSeeking = true
+                            seekProgress = value
+                        }
+                    },
+                    onValueChangeFinished = {
+                        if (durationMs > 0L && currentTrack != null) {
+                            cancelActiveCrossfade()
+                            val other = decks[1 - activeDeck]
+                            other.pause()
+                            other.volume = 0f
+                            val active = decks[activeDeck]
+                            active.volume = 1f
+                            val targetMs = (seekProgress * durationMs).toLong().coerceIn(0L, durationMs)
+                            active.seekTo(targetMs)
+                            positionMs = targetMs
+                            progress = seekProgress
+                        }
+                        isSeeking = false
+                    },
+                    enabled = currentTrack != null && durationMs > 0L,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accentPrimary,
+                        activeTrackColor = accentPrimary,
+                        inactiveTrackColor = UlcBackground
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp),
-                    color = accentPrimary,
-                    trackColor = UlcBackground
+                        .height(26.dp)
+                        .padding(horizontal = 8.dp)
                 )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 68.dp)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .heightIn(min = 62.dp)
+                        .padding(start = 14.dp, end = 10.dp, top = 0.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -682,12 +831,15 @@ private fun UlcPlayerApp() {
                         )
                         val subText = if (currentTrack != null) {
                             buildString {
-                                append(currentTrack!!.artist)
+                                if (isCrossfading) {
+                                    append("Crossfade · ")
+                                }
                                 if (durationMs > 0L) {
-                                    append(" · ")
-                                    append(formatDuration(positionMs))
+                                    append(formatDuration(displayedPosMs).ifEmpty { "0:00" })
                                     append(" / ")
                                     append(formatDuration(durationMs))
+                                } else {
+                                    append(currentTrack!!.artist)
                                 }
                             }
                         } else {
@@ -695,19 +847,19 @@ private fun UlcPlayerApp() {
                         }
                         Text(
                             text = subText,
-                            color = UlcTextSecondary,
+                            color = if (isCrossfading) accentSecondary else UlcTextSecondary,
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         CrossfadeCurveCanvas(
                             mode = transitionMode,
                             colorA = accentPrimary,
                             colorB = accentSecondary,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(16.dp)
+                                .height(14.dp)
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -770,82 +922,144 @@ private fun UlcPlayerApp() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp)
         ) {
             when (selectedTab) {
                 UlcTab.FOLDER -> {
                     val displayedTracks = if (showAllDeviceInFolderTab && safTracks.isEmpty()) deviceTracks else safTracks
+                    val folderHeading = when {
+                        showAllDeviceInFolderTab && safTracks.isEmpty() && deviceTracks.isNotEmpty() -> "Tüm Müzikler"
+                        defaultFolderUri.isNotBlank() -> formatFolderLabel(defaultFolderUri)
+                        else -> "Klasör Seçilmedi"
+                    }
+                    val allSelected = displayedTracks.isNotEmpty() && folderSelectedIds.size == displayedTracks.size
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = if (showAllDeviceInFolderTab && safTracks.isEmpty()) "Tüm Cihaz Müzikleri" else "Varsayılan Klasör",
+                                        text = folderHeading,
                                         color = UlcTextPrimary,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 20.sp
+                                        fontSize = 18.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    if (displayedTracks.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = {
+                                                if (allSelected) {
+                                                    folderSelectedIds = emptySet()
+                                                    folderSelectionMode = false
+                                                } else {
+                                                    folderSelectionMode = true
+                                                    folderSelectedIds = displayedTracks.map { it.id }.toSet()
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 36.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SelectAll,
+                                                contentDescription = null,
+                                                tint = accentPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.size(4.dp))
+                                            Text(
+                                                text = if (allSelected) "Temizle" else "Tümünü Seç",
+                                                color = accentPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "${displayedTracks.size} parça",
                                         color = accentSecondary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(UlcCard, RoundedCornerShape(14.dp))
-                                        .padding(14.dp)
-                                ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            text = if (defaultFolderUri.isBlank()) "Klasör seçilmedi" else formatFolderLabel(defaultFolderUri),
-                                            color = UlcTextPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = when {
-                                                isScanning -> "Müzik dosyaları taranıyor..."
-                                                safTracks.isNotEmpty() -> "Seçilen klasörde ${safTracks.size} adet .mp3/.wav bulundu."
-                                                deviceTracks.isNotEmpty() -> "Seçilen klasörde doğrudan dosya görünmedi; cihazdaki ${deviceTracks.size} parça listelendi."
-                                                !audioPermissionGranted -> "Müziklerinizi listelemek için ses izni ve klasör seçimi gereklidir."
-                                                else -> "Bu klasörde .mp3 veya .wav dosyası bulunamadı."
+                                if (folderSelectionMode && folderSelectedIds.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(UlcCard, RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val picked = displayedTracks.filter { it.id in folderSelectedIds }
+                                                enqueueMany(picked)
+                                                folderSelectionMode = false
+                                                folderSelectedIds = emptySet()
                                             },
-                                            color = UlcTextSecondary,
-                                            fontSize = 12.sp
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(
-                                                onClick = { defaultFolderPicker.launch(null) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = accentPrimary),
-                                                modifier = Modifier.heightIn(min = 44.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (defaultFolderUri.isBlank()) "Klasör Seç" else "Klasörü Değiştir",
-                                                    color = UlcBackground,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 13.sp
-                                                )
-                                            }
-                                            if (!audioPermissionGranted) {
-                                                OutlinedButton(
-                                                    onClick = { permissionLauncher.launch(requiredPermissions()) },
-                                                    modifier = Modifier.heightIn(min = 44.dp)
-                                                ) {
-                                                    Text("Ses İzni Ver", color = accentSecondary, fontSize = 13.sp)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 40.dp)
+                                        ) {
+                                            Text(
+                                                text = "Sıraya Ekle (${folderSelectedIds.size})",
+                                                color = accentSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                val picked = displayedTracks.filter { it.id in folderSelectedIds }
+                                                if (picked.isNotEmpty()) {
+                                                    pendingPlaylistTracks = picked
                                                 }
-                                            }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = accentPrimary),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 40.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                                contentDescription = null,
+                                                tint = UlcBackground,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.size(4.dp))
+                                            Text(
+                                                text = "Listeye Ekle",
+                                                color = UlcBackground,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                folderSelectionMode = false
+                                                folderSelectedIds = emptySet()
+                                            },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Kapat",
+                                                tint = UlcTextSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -868,54 +1082,49 @@ private fun UlcPlayerApp() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(UlcCard, RoundedCornerShape(14.dp))
-                                        .padding(20.dp)
+                                        .padding(18.dp)
                                 ) {
-                                    Text(
-                                        text = "İpucu: Telefonunuzun Müzik (Music) veya Download klasörünü seçebilir ya da Dosyalar sekmesinden tüm müzik klasörlerini görebilirsiniz.",
-                                        color = UlcTextSecondary,
-                                        fontSize = 13.sp
-                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = if (!audioPermissionGranted) {
+                                                "Müziklerinizi listelemek için ses izni ve klasör seçimi gereklidir."
+                                            } else {
+                                                "Bu klasörde .mp3 veya .wav dosyası bulunamadı. Ayarlardan farklı bir klasör seçebilirsiniz."
+                                            },
+                                            color = UlcTextSecondary,
+                                            fontSize = 13.sp
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { defaultFolderPicker.launch(null) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = accentPrimary),
+                                                modifier = Modifier.heightIn(min = 44.dp)
+                                            ) {
+                                                Text("Klasör Seç", color = UlcBackground, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            }
+                                            if (!audioPermissionGranted) {
+                                                OutlinedButton(
+                                                    onClick = { permissionLauncher.launch(requiredPermissions()) },
+                                                    modifier = Modifier.heightIn(min = 44.dp)
+                                                ) {
+                                                    Text("Ses İzni Ver", color = accentSecondary, fontSize = 13.sp)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         } else {
-                            item {
-                                MultiSelectActionBar(
-                                    totalCount = displayedTracks.size,
-                                    selectedCount = folderSelectedIds.size,
-                                    selectionMode = folderSelectionMode,
-                                    accentPrimary = accentPrimary,
-                                    accentSecondary = accentSecondary,
-                                    onToggleSelectAll = {
-                                        if (folderSelectedIds.size == displayedTracks.size && displayedTracks.isNotEmpty()) {
-                                            folderSelectedIds = emptySet()
-                                        } else {
-                                            folderSelectionMode = true
-                                            folderSelectedIds = displayedTracks.map { it.id }.toSet()
-                                        }
-                                    },
-                                    onCancelSelection = {
-                                        folderSelectionMode = false
-                                        folderSelectedIds = emptySet()
-                                    },
-                                    onAddSelectedToQueue = {
-                                        val picked = displayedTracks.filter { it.id in folderSelectedIds }
-                                        enqueueMany(picked)
-                                        folderSelectionMode = false
-                                        folderSelectedIds = emptySet()
-                                    },
-                                    onAddSelectedToPlaylist = {
-                                        val picked = displayedTracks.filter { it.id in folderSelectedIds }
-                                        if (picked.isNotEmpty()) {
-                                            pendingPlaylistTracks = picked
-                                        }
-                                    }
-                                )
-                            }
                             itemsIndexed(displayedTracks, key = { _, item -> item.id }) { idx, track ->
                                 TrackRow(
                                     track = track,
                                     isActive = currentTrack?.id == track.id,
+                                    isPlaying = currentTrack?.id == track.id && isPlaying,
+                                    isRecentlyPlayed = track.id in recentTrackIds,
+                                    compactMode = compactListView,
+                                    displayDurationMs = track.durationMs.takeIf { it > 0L } ?: (cachedDurations[track.id] ?: 0L),
                                     accentPrimary = accentPrimary,
+                                    accentSecondary = accentSecondary,
                                     selectionMode = folderSelectionMode,
                                     selected = track.id in folderSelectedIds,
                                     onToggleSelect = {
@@ -937,10 +1146,93 @@ private fun UlcPlayerApp() {
                 }
                 UlcTab.PLAYLISTS -> {
                     val activePlaylist = openedPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
-                    if (showQueueInPlaylists) {
+                    if (showHistoryInPlaylists) {
+                        val historyTracks = recentHistoryEntries.map { it.track }
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    IconButton(
+                                        onClick = { showHistoryInPlaylists = false },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Geri",
+                                            tint = UlcTextPrimary
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Son $historyHours Saat",
+                                            color = UlcTextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 18.sp
+                                        )
+                                        Text(
+                                            text = "${historyTracks.size} çalınan parça",
+                                            color = UlcTextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    if (historyTracks.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = {
+                                                playHistory = emptyList()
+                                                scope.launch {
+                                                    context.playerPrefs.edit { it[PrefKeys.PLAY_HISTORY_JSON] = "[]" }
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 44.dp)
+                                        ) {
+                                            Text("Temizle", color = accentSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            if (historyTracks.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(UlcCard, RoundedCornerShape(14.dp))
+                                            .padding(16.dp)
+                                    ) {
+                                        Text(
+                                            text = "Son $historyHours saat içinde çalınmış parça yok. Süreyi Ayarlar menüsünden (6 / 12 / 24 saat) değiştirebilirsiniz.",
+                                            color = UlcTextSecondary,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            } else {
+                                itemsIndexed(historyTracks, key = { idx, item -> "hist-${item.id}-$idx" }) { idx, track ->
+                                    TrackRow(
+                                        track = track,
+                                        isActive = currentTrack?.id == track.id,
+                                        isPlaying = currentTrack?.id == track.id && isPlaying,
+                                        isRecentlyPlayed = true,
+                                        compactMode = compactListView,
+                                        displayDurationMs = track.durationMs.takeIf { it > 0L } ?: (cachedDurations[track.id] ?: 0L),
+                                        accentPrimary = accentPrimary,
+                                        accentSecondary = accentSecondary,
+                                        onPlayNow = { playTrackAt(historyTracks, idx) },
+                                        onPlayNext = { enqueueNext(track) },
+                                        onAddToQueue = { enqueueEnd(track) },
+                                        onAddToPlaylist = { pendingPlaylistTracks = listOf(track) }
+                                    )
+                                }
+                            }
+                        }
+                    } else if (showQueueInPlaylists) {
                         val queueSnapshot = playQueue
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             item {
@@ -995,7 +1287,12 @@ private fun UlcPlayerApp() {
                                     TrackRow(
                                         track = track,
                                         isActive = currentTrack?.id == track.id,
+                                        isPlaying = currentTrack?.id == track.id && isPlaying,
+                                        isRecentlyPlayed = track.id in recentTrackIds,
+                                        compactMode = compactListView,
+                                        displayDurationMs = track.durationMs.takeIf { it > 0L } ?: (cachedDurations[track.id] ?: 0L),
                                         accentPrimary = accentPrimary,
+                                        accentSecondary = accentSecondary,
                                         onPlayNow = { playTrackAt(queueSnapshot, idx) },
                                         onPlayNext = { enqueueNext(track) },
                                         onAddToQueue = { enqueueEnd(track) },
@@ -1084,7 +1381,12 @@ private fun UlcPlayerApp() {
                                     TrackRow(
                                         track = track,
                                         isActive = currentTrack?.id == track.id,
+                                        isPlaying = currentTrack?.id == track.id && isPlaying,
+                                        isRecentlyPlayed = track.id in recentTrackIds,
+                                        compactMode = compactListView,
+                                        displayDurationMs = track.durationMs.takeIf { it > 0L } ?: (cachedDurations[track.id] ?: 0L),
                                         accentPrimary = accentPrimary,
+                                        accentSecondary = accentSecondary,
                                         removeLabel = "Listeden Kaldır",
                                         onRemove = { removeTrackFromPlaylist(activePlaylist.id, track.id) },
                                         onPlayNow = { playTrackAt(activePlaylist.tracks, idx) },
@@ -1153,6 +1455,37 @@ private fun UlcPlayerApp() {
                                         )
                                         Text(
                                             text = "${playQueue.size} parça sırada",
+                                            color = UlcTextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            }
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(UlcCard, RoundedCornerShape(14.dp))
+                                        .clickable { showHistoryInPlaylists = true }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = accentPrimary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Çalma Arşivi (Son $historyHours Saat)",
+                                            color = UlcTextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp
+                                        )
+                                        Text(
+                                            text = "${recentHistoryEntries.size} parça · * işareti ile gösterilir",
                                             color = UlcTextSecondary,
                                             fontSize = 12.sp
                                         )
@@ -1294,7 +1627,12 @@ private fun UlcPlayerApp() {
                                 TrackRow(
                                     track = track,
                                     isActive = currentTrack?.id == track.id,
+                                    isPlaying = currentTrack?.id == track.id && isPlaying,
+                                    isRecentlyPlayed = track.id in recentTrackIds,
+                                    compactMode = compactListView,
+                                    displayDurationMs = track.durationMs.takeIf { it > 0L } ?: (cachedDurations[track.id] ?: 0L),
                                     accentPrimary = accentPrimary,
+                                    accentSecondary = accentSecondary,
                                     selectionMode = deviceFolderSelectionMode,
                                     selected = track.id in deviceFolderSelectedIds,
                                     onToggleSelect = {
@@ -1652,6 +1990,35 @@ private fun UlcPlayerApp() {
                     SettingSwitch("Fade-out öncesi geçiş", avoidFadeOut) { avoidFadeOut = it; persistSettings() }
                     SettingSwitch("Sessiz baş/son atla", skipSilence) { skipSilence = it; persistSettings() }
                     SettingSwitch("Arka planda çalma", backgroundPlayback) { backgroundPlayback = it; persistSettings() }
+                    SettingSwitch("Kompakt liste görünümü", compactListView) { compactListView = it; persistSettings() }
+                    SettingSwitch("Ekran yönünü kilitle (Dikey)", rotationLocked) {
+                        rotationLocked = it
+                        onRotationLockChanged(it)
+                        persistSettings()
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Çalma Arşivi (* işareti süresi)", color = accentPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(6, 12, 24).forEach { hrs ->
+                            val selected = historyHours == hrs
+                            OutlinedButton(
+                                onClick = {
+                                    historyHours = hrs
+                                    persistSettings()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                            ) {
+                                Text(
+                                    text = "$hrs saat",
+                                    color = if (selected) accentPrimary else UlcTextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = "ULC Player${if (isProFlavor) " Pro" else ""} · Sürüm ${BuildConfig.VERSION_NAME}\nMustafa ULUCA · ulcbilisim.com.tr",
                         color = UlcTextSecondary,
@@ -1934,7 +2301,12 @@ private fun MultiSelectActionBar(
 private fun TrackRow(
     track: AudioTrackItem,
     isActive: Boolean,
+    isPlaying: Boolean = false,
+    isRecentlyPlayed: Boolean = false,
+    compactMode: Boolean = true,
+    displayDurationMs: Long = track.durationMs,
     accentPrimary: Color,
+    accentSecondary: Color = UlcAccentCyan,
     selectionMode: Boolean = false,
     selected: Boolean = false,
     onToggleSelect: (() -> Unit)? = null,
@@ -1946,12 +2318,14 @@ private fun TrackRow(
     onAddToPlaylist: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    Row(
+    val durText = formatDuration(displayDurationMs)
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 if (selected) Color(0xFF263345) else if (isActive) Color(0xFF232A38) else UlcCard,
-                RoundedCornerShape(14.dp)
+                RoundedCornerShape(if (compactMode) 10.dp else 14.dp)
             )
             .clickable {
                 if (selectionMode && onToggleSelect != null) {
@@ -1960,104 +2334,163 @@ private fun TrackRow(
                     onPlayNow()
                 }
             }
-            .padding(start = if (selectionMode) 4.dp else 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
-            .heightIn(min = 52.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (selectionMode && onToggleSelect != null) {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = { onToggleSelect() },
-                colors = CheckboxDefaults.colors(
-                    checkedColor = accentPrimary,
-                    uncheckedColor = UlcTextSecondary,
-                    checkmarkColor = UlcBackground
-                )
-            )
-        } else {
-            Icon(
-                imageVector = if (isActive) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = if (isActive) accentPrimary else UlcTextSecondary,
-                modifier = Modifier.size(22.dp)
+        // Small "*" marker in the top-left corner for tracks played in the last 6/12/24h window
+        if (isRecentlyPlayed) {
+            Text(
+                text = "*",
+                color = accentSecondary,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp,
+                lineHeight = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 6.dp, top = 2.dp)
             )
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                color = if (isActive) accentPrimary else UlcTextPrimary,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val meta = buildString {
-                append(track.artist)
-                append(" · .")
-                append(track.extension)
-                val dur = formatDuration(track.durationMs)
-                if (dur.isNotEmpty()) {
-                    append(" · ")
-                    append(dur)
-                } else {
-                    val mb = formatSizeMb(track.sizeBytes)
-                    if (mb.isNotEmpty()) {
-                        append(" · ")
-                        append(mb)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (selectionMode) 2.dp else if (isRecentlyPlayed) 14.dp else 10.dp,
+                    end = 2.dp,
+                    top = if (compactMode) 2.dp else 7.dp,
+                    bottom = if (compactMode) 2.dp else 7.dp
+                )
+                .heightIn(min = if (compactMode) 46.dp else 54.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 8.dp)
+        ) {
+            if (selectionMode && onToggleSelect != null) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = accentPrimary,
+                        uncheckedColor = UlcTextSecondary,
+                        checkmarkColor = UlcBackground
+                    )
+                )
+            } else if (!compactMode) {
+                Icon(
+                    imageVector = if (isActive) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = if (isActive) accentPrimary else UlcTextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            if (compactMode) {
+                Text(
+                    text = track.title,
+                    color = if (isActive) accentPrimary else UlcTextPrimary,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (durText.isNotEmpty()) {
+                    Text(
+                        text = durText,
+                        color = UlcTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = if (isActive) accentPrimary else UlcTextPrimary,
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val meta = buildString {
+                        append(track.artist)
+                        append(" · .")
+                        append(track.extension)
+                        if (durText.isNotEmpty()) {
+                            append(" · ")
+                            append(durText)
+                        } else {
+                            val mb = formatSizeMb(track.sizeBytes)
+                            if (mb.isNotEmpty()) {
+                                append(" · ")
+                                append(mb)
+                            }
+                        }
                     }
+                    Text(
+                        text = meta,
+                        color = UlcTextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
-            Text(
-                text = meta,
-                color = UlcTextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Box {
+
+            // Direct Play button
             IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(48.dp)
+                onClick = onPlayNow,
+                modifier = Modifier.size(if (compactMode) 40.dp else 44.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Seçenekler",
-                    tint = UlcTextSecondary
+                    imageVector = if (isActive && isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                    contentDescription = "Hemen Çal",
+                    tint = accentPrimary,
+                    modifier = Modifier.size(if (compactMode) 22.dp else 24.dp)
                 )
             }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Hemen Çal") },
-                    onClick = { menuExpanded = false; onPlayNow() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Sıradaki Yap") },
-                    onClick = { menuExpanded = false; onPlayNext() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Sıraya Ekle") },
-                    onClick = { menuExpanded = false; onAddToQueue() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Listeye Ekle") },
-                    onClick = { menuExpanded = false; onAddToPlaylist() }
-                )
-                if (onToggleSelect != null && !selectionMode) {
-                    DropdownMenuItem(
-                        text = { Text("Seç") },
-                        onClick = { menuExpanded = false; onToggleSelect() }
+
+            // Vertical 3-dots menu
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(if (compactMode) 38.dp else 44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Seçenekler",
+                        tint = UlcTextSecondary
                     )
                 }
-                if (removeLabel != null && onRemove != null) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
                     DropdownMenuItem(
-                        text = { Text(removeLabel) },
-                        onClick = { menuExpanded = false; onRemove() }
+                        text = { Text("Hemen Çal") },
+                        onClick = { menuExpanded = false; onPlayNow() }
                     )
+                    DropdownMenuItem(
+                        text = { Text("Sıraya Al") },
+                        onClick = { menuExpanded = false; onAddToQueue() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sıradaki Yap") },
+                        onClick = { menuExpanded = false; onPlayNext() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Listeye Ekle") },
+                        onClick = { menuExpanded = false; onAddToPlaylist() }
+                    )
+                    if (onToggleSelect != null && !selectionMode) {
+                        DropdownMenuItem(
+                            text = { Text("Seç") },
+                            onClick = { menuExpanded = false; onToggleSelect() }
+                        )
+                    }
+                    if (removeLabel != null && onRemove != null) {
+                        DropdownMenuItem(
+                            text = { Text(removeLabel) },
+                            onClick = { menuExpanded = false; onRemove() }
+                        )
+                    }
                 }
             }
         }

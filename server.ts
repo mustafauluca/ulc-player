@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 import { ANDROID_BINARY_FILES, ANDROID_PROJECT_FILES } from './server/androidTemplate.ts';
+import { IOS_BINARY_FILES, IOS_PROJECT_FILES } from './server/iosTemplate.ts';
 import {
   buildMySqlDump,
   buildSnapshot,
@@ -1085,6 +1086,42 @@ async function startServer() {
     }
     for (const bin of ANDROID_BINARY_FILES) {
       archive.file(bin.absPath, { name: `ULCPlayer/${bin.path}` });
+    }
+    void archive.finalize();
+  });
+
+  // ---------- iOS Swift / SwiftUI Project Export ----------
+  app.get('/api/ios/files', (_req, res) => {
+    res.json({ files: IOS_PROJECT_FILES });
+  });
+
+  app.get('/api/ios/download', (_req, res) => {
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="ULCPlayer-iOS-SwiftUI.zip"');
+    const require = createRequire(import.meta.url);
+    const archiverMod = require('archiver') as {
+      ZipArchive?: new (opts: { zlib: { level: number } }) => {
+        on: (event: string, cb: (err?: unknown) => void) => void;
+        pipe: (dest: Response) => void;
+        append: (content: string, opts: { name: string }) => void;
+        file: (absPath: string, opts: { name: string }) => void;
+        finalize: () => Promise<void>;
+      };
+    };
+    if (typeof archiverMod.ZipArchive !== 'function') {
+      res.status(500).json({ error: 'ZIP arşivi oluşturulamadı.' });
+      return;
+    }
+    const archive = new archiverMod.ZipArchive({ zlib: { level: 9 } });
+    archive.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+    });
+    archive.pipe(res);
+    for (const file of IOS_PROJECT_FILES) {
+      archive.append(file.content, { name: `ULCPlayer-iOS/${file.path}` });
+    }
+    for (const bin of IOS_BINARY_FILES) {
+      archive.file(bin.absPath, { name: `ULCPlayer-iOS/${bin.path}` });
     }
     void archive.finalize();
   });
