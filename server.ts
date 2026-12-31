@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
-import { ANDROID_PROJECT_FILES } from './server/androidTemplate.ts';
+import { ANDROID_BINARY_FILES, ANDROID_PROJECT_FILES } from './server/androidTemplate.ts';
 import {
   buildMySqlDump,
   buildSnapshot,
@@ -1069,6 +1069,7 @@ async function startServer() {
       on: (event: string, cb: () => void) => void;
       pipe: (dest: Response) => void;
       append: (content: string, opts: { name: string }) => void;
+      file: (absPath: string, opts: { name: string }) => void;
       finalize: () => Promise<void>;
     };
     const archive = archiverFn('zip', { zlib: { level: 9 } });
@@ -1078,6 +1079,9 @@ async function startServer() {
     archive.pipe(res);
     for (const file of ANDROID_PROJECT_FILES) {
       archive.append(file.content, { name: `ULCPlayer/${file.path}` });
+    }
+    for (const bin of ANDROID_BINARY_FILES) {
+      archive.file(bin.absPath, { name: `ULCPlayer/${bin.path}` });
     }
     void archive.finalize();
   });

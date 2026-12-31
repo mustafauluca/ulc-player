@@ -20,7 +20,11 @@ const DESCRIPTION_MAP: Record<string, string> = {
   'app/src/free/AndroidManifest.xml': 'Free sürüme özel AdMob App ID tanımı',
   'app/src/main/res/values/strings.xml': 'Uygulama adı kaynağı',
   'app/src/main/res/values/styles.xml': 'Koyu tema stil tanımı',
-  'app/src/main/java/tr/com/ulcbilisim/ulcplayer/MainActivity.kt': 'Jetpack Compose ana arayüz ve navigasyon',
+  'app/src/main/res/drawable/ic_launcher_background.xml': 'Adaptive başlatıcı ikonu koyu arka planı',
+  'app/src/main/res/drawable/ic_launcher_foreground.xml': 'Kulaklık, ULC ve PLAYER başlatıcı ikon vektörü',
+  'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml': 'Android 8+ adaptive uygulama ikonu tanımı',
+  'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml': 'Android 8+ yuvarlak adaptive ikon tanımı',
+  'app/src/main/java/tr/com/ulcbilisim/ulcplayer/MainActivity.kt': 'Jetpack Compose ana arayüz, ilk açılış izinleri ve ayarlar',
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/theme/UlcTheme.kt': 'ULC Player koyu renk ve tipografi teması',
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/audio/BpmAnalyzer.kt': 'Cihaz içi BPM ve sessizlik analizcisi',
   'app/src/main/java/tr/com/ulcbilisim/ulcplayer/audio/CrossfadePlanner.kt': 'Smart / Normal / Off crossfade karar motoru',
@@ -35,6 +39,17 @@ const DESCRIPTION_MAP: Record<string, string> = {
   '.github/workflows/android-release.yml': 'v* etiketinde release APK/AAB ve Release workflow’u',
 };
 
+const BINARY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.ico', '.keystore', '.jks']);
+
+export interface AndroidBinaryFile {
+  path: string;
+  absPath: string;
+}
+
+function isBinaryFile(filePath: string): boolean {
+  return BINARY_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
 function detectLanguage(filePath: string): string {
   if (filePath.endsWith('.kt') || filePath.endsWith('.kts')) return 'kotlin';
   if (filePath.endsWith('.xml')) return 'xml';
@@ -45,38 +60,54 @@ function detectLanguage(filePath: string): string {
   return 'text';
 }
 
-function collectFiles(rootDir: string, currentDir: string, prefix = ''): AndroidProjectFile[] {
-  if (!fs.existsSync(currentDir)) return [];
+function collectFiles(
+  rootDir: string,
+  currentDir: string,
+  prefix: string,
+  textFiles: AndroidProjectFile[],
+  binaryFiles: AndroidBinaryFile[]
+): void {
+  if (!fs.existsSync(currentDir)) return;
+  const resolvedRoot = path.resolve(rootDir);
   const entries = fs.readdirSync(currentDir, { withFileTypes: true });
-  const results: AndroidProjectFile[] = [];
 
   for (const entry of entries) {
-    const absPath = path.join(currentDir, entry.name);
+    const absPath = path.resolve(currentDir, entry.name);
+    if (!absPath.startsWith(resolvedRoot + path.sep)) continue;
     const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      results.push(...collectFiles(rootDir, absPath, relPath));
+      collectFiles(rootDir, absPath, relPath, textFiles, binaryFiles);
     } else if (entry.isFile()) {
-      results.push({
-        path: relPath,
-        language: detectLanguage(relPath),
-        description: DESCRIPTION_MAP[relPath] || 'Proje dosyası',
-        content: fs.readFileSync(absPath, 'utf-8'),
-      });
+      if (isBinaryFile(relPath)) {
+        binaryFiles.push({ path: relPath, absPath });
+      } else {
+        textFiles.push({
+          path: relPath,
+          language: detectLanguage(relPath),
+          description: DESCRIPTION_MAP[relPath] || 'Proje dosyası',
+          content: fs.readFileSync(absPath, 'utf-8'),
+        });
+      }
     }
   }
-  return results;
 }
 
-function loadAndroidProjectFiles(): AndroidProjectFile[] {
+function loadAndroidProjectFiles(): {
+  textFiles: AndroidProjectFile[];
+  binaryFiles: AndroidBinaryFile[];
+} {
   const androidRoot = path.resolve(process.cwd(), 'android');
   const workflowDir = path.resolve(process.cwd(), '.github/workflows');
-  const files = collectFiles(androidRoot, androidRoot);
+  const textFiles: AndroidProjectFile[] = [];
+  const binaryFiles: AndroidBinaryFile[] = [];
+
+  collectFiles(androidRoot, androidRoot, '', textFiles, binaryFiles);
 
   for (const wfName of ['android-ci.yml', 'android-release.yml']) {
     const wfPath = path.join(workflowDir, wfName);
     if (fs.existsSync(wfPath)) {
       const relPath = `.github/workflows/${wfName}`;
-      files.push({
+      textFiles.push({
         path: relPath,
         language: 'yaml',
         description: DESCRIPTION_MAP[relPath] || 'GitHub Actions workflow',
@@ -85,11 +116,17 @@ function loadAndroidProjectFiles(): AndroidProjectFile[] {
     }
   }
 
-  return files.sort((a, b) => {
+  textFiles.sort((a, b) => {
     if (a.path === 'README.md') return -1;
     if (b.path === 'README.md') return 1;
     return a.path.localeCompare(b.path);
   });
+
+  binaryFiles.sort((a, b) => a.path.localeCompare(b.path));
+
+  return { textFiles, binaryFiles };
 }
 
-export const ANDROID_PROJECT_FILES: AndroidProjectFile[] = loadAndroidProjectFiles();
+const loaded = loadAndroidProjectFiles();
+export const ANDROID_PROJECT_FILES: AndroidProjectFile[] = loaded.textFiles;
+export const ANDROID_BINARY_FILES: AndroidBinaryFile[] = loaded.binaryFiles;

@@ -194,10 +194,11 @@ export function YouTubePanel({
           <div className="aspect-video w-full bg-black">
             <iframe
               key={selectedVideoId}
-              src={`https://www.youtube-nocookie.com/embed/${selectedVideoId}?rel=0&playsinline=1`}
+              src={`https://www.youtube-nocookie.com/embed/${selectedVideoId}?rel=0&playsinline=1&origin=${encodeURIComponent(window.location.origin)}`}
               title={selectedTitle || 'YouTube Oynatıcı'}
               className="w-full h-full border-0"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              referrerPolicy="strict-origin-when-cross-origin"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
               allowFullScreen
             />
           </div>
