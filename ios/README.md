@@ -34,7 +34,7 @@ open ULCPlayer.xcodeproj
 
 ## GitHub Actions (macOS CI)
 
-`.github/workflows/ios-ci.yml` dosyası her `ios/**` push/PR işleminde `macos-latest` üzerinde:
+`.github/workflows/ios-ci.yml` dosyası her push/PR işleminde `macos-latest` üzerinde:
 - `xcodegen` ile projeyi üretir,
 - `ULCPlayerTests` birim testlerini çalıştırır,
 - İmzalanmamış **Free** ve **Pro** iOS Simulator `.app` çıktılarını derleyip artifact olarak yükler.

@@ -3,19 +3,8 @@ name: iOS Build & Test (Free & Pro)
 on:
   push:
     branches:
-      - main
-      - master
-      - develop
-    paths:
-      - "ios/**"
-      - ".github/workflows/ios-ci.yml"
+      - "**"
   pull_request:
-    branches:
-      - main
-      - master
-    paths:
-      - "ios/**"
-      - ".github/workflows/ios-ci.yml"
   workflow_dispatch:
 
 permissions:

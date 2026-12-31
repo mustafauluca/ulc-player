@@ -3,19 +3,8 @@ name: Android APK (Free & Pro)
 on:
   push:
     branches:
-      - main
-      - master
-      - develop
-    paths:
-      - "android/**"
-      - ".github/workflows/android-ci.yml"
+      - "**"
   pull_request:
-    branches:
-      - main
-      - master
-    paths:
-      - "android/**"
-      - ".github/workflows/android-ci.yml"
   workflow_dispatch:
 
 permissions:
