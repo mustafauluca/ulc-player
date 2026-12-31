@@ -1,4 +1,4 @@
-export type AppWorkspace = 'player' | 'portal' | 'android' | 'ios';
+export type AppWorkspace = 'player' | 'portal' | 'android' | 'ios' | 'php';
 
 export type PlayerTab = 'folder' | 'playlists' | 'files' | 'youtube';
 

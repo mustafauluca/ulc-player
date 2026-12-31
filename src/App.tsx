@@ -31,6 +31,7 @@ import { buildCrossfadePlan } from './audio/crossfadePlanner';
 import { dualDeckEngine, PlaybackSnapshot } from './audio/dualDeckEngine';
 import { AndroidCodeWorkspace } from './components/AndroidCodeWorkspace';
 import { IosCodeWorkspace } from './components/IosCodeWorkspace';
+import { PhpCodeWorkspace } from './components/PhpCodeWorkspace';
 import { CrossfadeCurve } from './components/CrossfadeCurve';
 import { PortalWorkspace } from './components/PortalWorkspace';
 import { SettingsModal } from './components/SettingsModal';
@@ -483,6 +484,7 @@ export default function App() {
               { id: 'portal' as const, label: 'Web Portal' },
               { id: 'android' as const, label: 'Android Kod' },
               { id: 'ios' as const, label: 'iOS Kod' },
+              { id: 'php' as const, label: 'PHP Panel' },
             ].map((item) => {
               const active = workspace === item.id;
               return (
@@ -1192,6 +1194,7 @@ export default function App() {
 
         {workspace === 'android' && <AndroidCodeWorkspace />}
         {workspace === 'ios' && <IosCodeWorkspace />}
+        {workspace === 'php' && <PhpCodeWorkspace />}
       </main>
 
       {/* Fixed Mini Player + 4-Tab Bottom Navigation (only on Player workspace) */}
